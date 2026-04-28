@@ -184,6 +184,31 @@ switch ($action) {
         echo json_encode(['success'=>true]);
         break;
 
+    case 'get_profile':
+        $uid = intval($_GET['user_id'] ?? 0);
+        $p = getProfile($conn, $uid);
+        echo json_encode($p);
+        break;
+
+    case 'update_avatar':
+        $uid    = intval($body['user_id'] ?? 0);
+        $avatar = $conn->real_escape_string($body['avatar'] ?? '');
+        // Add column if not exists
+        $conn->query("ALTER TABLE profiles ADD COLUMN IF NOT EXISTS avatar MEDIUMTEXT");
+        $conn->query("INSERT INTO profiles (user_id, avatar, last_updated) VALUES ($uid,'$avatar',NOW())
+            ON DUPLICATE KEY UPDATE avatar='$avatar', last_updated=NOW()");
+        echo json_encode(['success'=>true]);
+        break;
+
+    case 'update_banner':
+        $uid    = intval($body['user_id'] ?? 0);
+        $banner = $conn->real_escape_string($body['banner'] ?? '');
+        $conn->query("ALTER TABLE profiles ADD COLUMN IF NOT EXISTS banner MEDIUMTEXT");
+        $conn->query("INSERT INTO profiles (user_id, banner, last_updated) VALUES ($uid,'$banner',NOW())
+            ON DUPLICATE KEY UPDATE banner='$banner', last_updated=NOW()");
+        echo json_encode(['success'=>true]);
+        break;
+
     case 'get_suggestions':
         $uid = intval($_GET['user_id'] ?? 0);
         // Show all users except self and banned

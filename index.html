@@ -479,11 +479,11 @@ tr:hover td{background:rgba(232,25,10,0.05)}
     <!-- Search + Filter Bar -->
     <div style="width:100%;max-width:500px;margin-bottom:1.2rem">
       <div style="display:flex;gap:0.5rem;align-items:center">
-        <div style="flex:1;position:relative">
+        <div style="flex:1;position:relative;z-index:99999">
           <input type="text" id="user-search-input" placeholder="🔍 Search for users..."
             style="width:100%;background:rgba(255,255,255,0.06);border:1px solid rgba(255,255,255,0.1);color:var(--text);padding:0.8rem 1.2rem;font-size:0.9rem;border-radius:50px;outline:none;font-family:DM Sans,sans-serif;"
             oninput="searchUsers(this.value)">
-          <div id="search-results" style="display:none;position:absolute;top:100%;left:0;right:0;background:#1a1a1a;border:1px solid #333;border-radius:12px;margin-top:0.5rem;z-index:9999;overflow:hidden;box-shadow:0 8px 30px rgba(0,0,0,0.5);max-height:300px;overflow-y:auto"></div>
+          <div id="search-results" style="display:none;position:absolute;top:calc(100% + 0.5rem);left:0;right:0;background:#1a1a1a;border:1px solid #333;border-radius:12px;z-index:99999;overflow:hidden;box-shadow:0 8px 30px rgba(0,0,0,0.5);max-height:300px;overflow-y:auto"></div>
         </div>
         <button onclick="toggleFilters()" id="filter-btn" title="Filters" style="flex-shrink:0;background:rgba(255,255,255,0.08);border:1px solid rgba(255,255,255,0.15);color:#fff;border-radius:50px;padding:0.75rem 1rem;cursor:pointer;font-size:0.9rem;font-family:DM Sans,sans-serif;display:flex;align-items:center;gap:0.4rem">
           ⚙️ Filter
@@ -764,6 +764,20 @@ var API = window.location.hostname === 'localhost'
 var user = {};
 var isAdmin = false;
 var msgPollInterval = null;
+
+// ── AUTO RESTORE SESSION ON REFRESH ──────────────────────
+window.addEventListener('load', function() {
+  try {
+    var saved = localStorage.getItem('al_session');
+    if (saved) {
+      var savedUser = JSON.parse(saved);
+      if (savedUser && savedUser.user_id) {
+        user = savedUser;
+        afterLogin();
+      }
+    }
+  } catch(ex){}
+});
 var currentLinksTab = "matched";
 var lastMsgCount = 0;
 var notifInterval = null;
@@ -893,23 +907,22 @@ async function doLogin() {
 }
 
 function afterLogin() {
-  // Show admin nav only for admin users
   document.querySelectorAll('[id^="nav"][id$="-admin"]').forEach(function(el){
     el.style.display = (user.user_type === 'admin') ? 'flex' : 'none';
   });
   isAdmin = (user.user_type === 'admin');
+  // Persist session so refresh keeps user logged in
+  try { localStorage.setItem('al_session', JSON.stringify(user)); } catch(ex){}
   loadProfile();
   loadSuggestions();
   loadEvents();
   goPage('swipe');
   startNotifPolling();
-  if (isAdmin) {
-    console.log('Admin logged in:', user.email);
-  }
 }
 
 function doLogout() {
   user = {}; suggestions = []; conversations = [];
+  try { localStorage.removeItem('al_session'); } catch(ex){}
   ['li-email','li-pass'].forEach(function(id){
     var el = document.getElementById(id); if(el) el.value='';
   });
@@ -1021,15 +1034,25 @@ async function saveProfile() {
 
 function uploadBanner(input) {
   var file = input.files[0]; if (!file) return;
+  if (file.size > 2 * 1024 * 1024) { showToast('Banner must be under 2MB'); return; }
   var reader = new FileReader();
-  reader.onload = function(e) {
+  reader.onload = async function(e) {
     var banner = document.getElementById('profile-banner');
     if (banner) {
       banner.style.backgroundImage = 'url(' + e.target.result + ')';
       banner.style.backgroundSize = 'cover';
       banner.style.backgroundPosition = 'center';
-      banner.querySelector('div').style.display = 'none';
+      var d = banner.querySelector('div'); if(d) d.style.display = 'none';
     }
+    // Save to DB
+    try {
+      await fetch(API + '?action=update_banner', {
+        method: 'POST', headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({user_id: user.user_id, banner: e.target.result})
+      });
+    } catch(ex){}
+    // Also save to localStorage as backup
+    try { localStorage.setItem('al_banner_' + user.user_id, e.target.result); } catch(ex){}
   };
   reader.readAsDataURL(file);
   showToast('Banner updated!', 'success');
@@ -1037,11 +1060,21 @@ function uploadBanner(input) {
 
 function uploadAvatar(input) {
   var file = input.files[0]; if (!file) return;
+  if (file.size > 2 * 1024 * 1024) { showToast('Photo must be under 2MB'); return; }
   var reader = new FileReader();
-  reader.onload = function(e) {
+  reader.onload = async function(e) {
     var av = document.getElementById('profile-avatar');
-    if (av) av.innerHTML = '<img src="'+e.target.result+'" style="width:100%;height:100%;object-fit:cover">' +
+    if (av) av.innerHTML = '<img src="'+e.target.result+'" style="width:100%;height:100%;object-fit:cover;border-radius:50%">' +
       '<button class="profile-avatar-btn" onclick="document.getElementById(\'av-upload\').click()">📷</button>';
+    // Save to DB
+    try {
+      await fetch(API + '?action=update_avatar', {
+        method: 'POST', headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({user_id: user.user_id, avatar: e.target.result})
+      });
+    } catch(ex){}
+    // Also save to localStorage as backup
+    try { localStorage.setItem('al_avatar_' + user.user_id, e.target.result); } catch(ex){}
   };
   reader.readAsDataURL(file);
   showToast('Photo updated!', 'success');
@@ -1817,20 +1850,50 @@ function sendImageMsg(input) {
 }
 
 // ── PERSIST PROFILE IMAGES ─────────────────────────────────
-function restoreProfileImages() {
+async function restoreProfileImages() {
   if (!user.user_id) return;
   try {
-    var banner = localStorage.getItem('al_banner_' + user.user_id);
-    var avatar = localStorage.getItem('al_avatar_' + user.user_id);
-    if (banner) {
-      var b = document.getElementById('profile-banner');
-      if (b) { b.style.backgroundImage='url('+banner+')'; b.style.backgroundSize='cover'; b.style.backgroundPosition='center'; var d=b.querySelector('div'); if(d) d.style.display='none'; }
-    }
-    if (avatar) {
+    // Try loading from DB via loadProfile data
+    var res = await fetch(API + '?action=get_profile&user_id=' + user.user_id);
+    var p = await res.json();
+    if (p.avatar) {
       var av = document.getElementById('profile-avatar');
-      if (av) av.innerHTML = '<img src="'+avatar+'" style="width:100%;height:100%;object-fit:cover"><button class="profile-avatar-btn" onclick="document.getElementById(\'av-upload\').click()">📷</button>';
+      if (av) av.innerHTML = '<img src="'+p.avatar+'" style="width:100%;height:100%;object-fit:cover;border-radius:50%"><button class="profile-avatar-btn" onclick="document.getElementById(\'av-upload\').click()">📷</button>';
+      try { localStorage.setItem('al_avatar_' + user.user_id, p.avatar); } catch(ex){}
+    } else {
+      // Fallback to localStorage
+      var av2 = localStorage.getItem('al_avatar_' + user.user_id);
+      if (av2) {
+        var avel = document.getElementById('profile-avatar');
+        if (avel) avel.innerHTML = '<img src="'+av2+'" style="width:100%;height:100%;object-fit:cover;border-radius:50%"><button class="profile-avatar-btn" onclick="document.getElementById(\'av-upload\').click()">📷</button>';
+      }
     }
-  } catch(ex){}
+    if (p.banner) {
+      var b = document.getElementById('profile-banner');
+      if (b) { b.style.backgroundImage='url('+p.banner+')'; b.style.backgroundSize='cover'; b.style.backgroundPosition='center'; var d=b.querySelector('div'); if(d) d.style.display='none'; }
+      try { localStorage.setItem('al_banner_' + user.user_id, p.banner); } catch(ex){}
+    } else {
+      var bn = localStorage.getItem('al_banner_' + user.user_id);
+      if (bn) {
+        var bel = document.getElementById('profile-banner');
+        if (bel) { bel.style.backgroundImage='url('+bn+')'; bel.style.backgroundSize='cover'; bel.style.backgroundPosition='center'; var d2=bel.querySelector('div'); if(d2) d2.style.display='none'; }
+      }
+    }
+  } catch(ex){
+    // Fallback to localStorage only
+    try {
+      var avatar = localStorage.getItem('al_avatar_' + user.user_id);
+      var banner = localStorage.getItem('al_banner_' + user.user_id);
+      if (avatar) {
+        var av = document.getElementById('profile-avatar');
+        if (av) av.innerHTML = '<img src="'+avatar+'" style="width:100%;height:100%;object-fit:cover;border-radius:50%"><button class="profile-avatar-btn" onclick="document.getElementById(\'av-upload\').click()">📷</button>';
+      }
+      if (banner) {
+        var b = document.getElementById('profile-banner');
+        if (b) { b.style.backgroundImage='url('+banner+')'; b.style.backgroundSize='cover'; b.style.backgroundPosition='center'; var d=b.querySelector('div'); if(d) d.style.display='none'; }
+      }
+    } catch(ex2){}
+  }
 }
 
 
