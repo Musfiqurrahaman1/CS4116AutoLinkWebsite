@@ -51,10 +51,9 @@ function isBanned($conn, $uid) {
 switch ($action) {
 
     case 'signup':
-        // Strip any SQL injection attempts from name fields
-        $fn = preg_replace("/['\"\;\-\=\(\)\/\*]/", '', $conn->real_escape_string($body['first_name'] ?? ''));
-        $ln = preg_replace("/['\"\;\-\=\(\)\/\*]/", '', $conn->real_escape_string($body['last_name']  ?? ''));
-        $em = strtolower(trim($conn->real_escape_string($body['email'] ?? '')));
+        $fn = $conn->real_escape_string($body['first_name'] ?? '');
+        $ln = $conn->real_escape_string($body['last_name']  ?? '');
+        $em = $conn->real_escape_string($body['email']      ?? '');
         $pw = password_hash($body['password'] ?? '', PASSWORD_DEFAULT);
         $dob= $conn->real_escape_string($body['dob']        ?? '');
         $gen= $conn->real_escape_string($body['gender']     ?? '');
@@ -86,49 +85,8 @@ switch ($action) {
         echo json_encode(['user_id'=>$uid,'first_name'=>$fn,'user_type'=>'user']);
         break;
 
-    case 'google_login':
-        $credential = $body['credential'] ?? '';
-        if (!$credential) { echo json_encode(['error'=>'No credential']); break; }
-        
-        // Decode the JWT token (Google ID token) without verification for now
-        $parts = explode('.', $credential);
-        if (count($parts) !== 3) { echo json_encode(['error'=>'Invalid token']); break; }
-        $payload = json_decode(base64_decode(str_pad(strtr($parts[1], '-_', '+/'), strlen($parts[1]) % 4, '=', STR_PAD_RIGHT)), true);
-        
-        if (!$payload || empty($payload['email'])) { echo json_encode(['error'=>'Could not read Google account']); break; }
-        
-        $gEmail = strtolower(trim($conn->real_escape_string($payload['email'])));
-        $gFirst = $conn->real_escape_string($payload['given_name']  ?? 'Google');
-        $gLast  = $conn->real_escape_string($payload['family_name'] ?? 'User');
-        
-        // Check if user exists
-        $r = $conn->query("SELECT * FROM users WHERE email='$gEmail' LIMIT 1");
-        if ($r && $r->num_rows > 0) {
-            // Existing user - log them in
-            $u = $r->fetch_assoc();
-        } else {
-            // New user - auto register
-            $fakePw = password_hash(bin2hex(random_bytes(16)), PASSWORD_DEFAULT);
-            $conn->query("INSERT INTO users (first_name, last_name, email, password_hash, user_type, join_date) VALUES ('$gFirst','$gLast','$gEmail','$fakePw','user',NOW())");
-            $newId = $conn->insert_id;
-            $conn->query("INSERT IGNORE INTO profiles (user_id, last_updated) VALUES ($newId, NOW())");
-            $r2 = $conn->query("SELECT * FROM users WHERE user_id=$newId LIMIT 1");
-            $u = $r2->fetch_assoc();
-        }
-        
-        if (isBanned($conn, $u['user_id'])) { echo json_encode(['error'=>'Account banned']); break; }
-        $p = getProfile($conn, $u['user_id']);
-        $u['location']    = $p['location']    ?? '';
-        $u['fav_brand']   = $p['fav_brand']   ?? '';
-        $u['fav_event']   = $p['fav_event']   ?? '';
-        $u['description'] = $p['description'] ?? '';
-        $u['gender']      = $p['gender']      ?? '';
-        unset($u['password_hash'], $u['security_answer']);
-        echo json_encode($u);
-        break;
-
     case 'login':
-        $em = strtolower(trim($conn->real_escape_string($body['email'] ?? '')));
+        $em = $conn->real_escape_string($body['email'] ?? '');
         $pw = $body['password'] ?? '';
         $r  = $conn->query("SELECT * FROM users WHERE email='$em' LIMIT 1");
         if (!$r||$r->num_rows===0) { echo json_encode(['error'=>'Email not found']); break; }
@@ -181,31 +139,6 @@ switch ($action) {
         $conn->query("INSERT INTO profiles (user_id,dob,gender,location,fav_brand,fav_event,description,last_updated)
             VALUES ($uid,'$dob','$gen','$loc','$br','$ev','$desc',NOW())
             ON DUPLICATE KEY UPDATE dob='$dob',gender='$gen',location='$loc',fav_brand='$br',fav_event='$ev',description='$desc',last_updated=NOW()");
-        echo json_encode(['success'=>true]);
-        break;
-
-    case 'get_profile':
-        $uid = intval($_GET['user_id'] ?? 0);
-        $p = getProfile($conn, $uid);
-        echo json_encode($p);
-        break;
-
-    case 'update_avatar':
-        $uid    = intval($body['user_id'] ?? 0);
-        $avatar = $conn->real_escape_string($body['avatar'] ?? '');
-        // Add column if not exists
-        $conn->query("ALTER TABLE profiles ADD COLUMN IF NOT EXISTS avatar MEDIUMTEXT");
-        $conn->query("INSERT INTO profiles (user_id, avatar, last_updated) VALUES ($uid,'$avatar',NOW())
-            ON DUPLICATE KEY UPDATE avatar='$avatar', last_updated=NOW()");
-        echo json_encode(['success'=>true]);
-        break;
-
-    case 'update_banner':
-        $uid    = intval($body['user_id'] ?? 0);
-        $banner = $conn->real_escape_string($body['banner'] ?? '');
-        $conn->query("ALTER TABLE profiles ADD COLUMN IF NOT EXISTS banner MEDIUMTEXT");
-        $conn->query("INSERT INTO profiles (user_id, banner, last_updated) VALUES ($uid,'$banner',NOW())
-            ON DUPLICATE KEY UPDATE banner='$banner', last_updated=NOW()");
         echo json_encode(['success'=>true]);
         break;
 
@@ -346,55 +279,18 @@ switch ($action) {
         echo json_encode(['event_id'=>$conn->insert_id,'success'=>true]);
         break;
 
-    case 'get_likes':
-        $uid = intval($_GET['user_id'] ?? 0);
-        $r = $conn->query("SELECT liked_user_id FROM likes WHERE user_id=$uid");
+    case 'search_users':
+        $q = $conn->real_escape_string($_GET['q'] ?? '');
+        if (!$q) { echo json_encode([]); break; }
+        $r = $conn->query("SELECT user_id,first_name,last_name FROM users WHERE first_name LIKE '%$q%' OR last_name LIKE '%$q%' OR email LIKE '%$q%' LIMIT 15");
         $out = [];
         if ($r) while($row=$r->fetch_assoc()) {
-            $oid = intval($row['liked_user_id']);
-            $ur = $conn->query("SELECT first_name,last_name FROM users WHERE user_id=$oid LIMIT 1");
-            $udata = ($ur && $ur->num_rows>0) ? $ur->fetch_assoc() : ['first_name'=>'?','last_name'=>''];
-            $p = getProfile($conn, $oid);
-            $a=min($uid,$oid); $b=max($uid,$oid);
-            $lr = $conn->query("SELECT link_id FROM links WHERE ($link1=$a AND $link2=$b) LIMIT 1");
-            $link_id = ($lr && $lr->num_rows>0) ? $lr->fetch_assoc()['link_id'] : null;
-            $out[] = ['other_user_id'=>$oid,'first_name'=>$udata['first_name'],'last_name'=>$udata['last_name'],'fav_brand'=>$p['fav_brand']??'','fav_event'=>$p['fav_event']??'','location'=>$p['location']??'','matched'=>$link_id?true:false,'link_id'=>$link_id];
+            $p = getProfile($conn, $row['user_id']);
+            $row['fav_brand'] = $p['fav_brand'] ?? '';
+            $row['fav_event'] = $p['fav_event'] ?? '';
+            $row['location']  = $p['location']  ?? '';
+            $out[] = $row;
         }
-        echo json_encode($out);
-        break;
-
-    case 'delete_message':
-        $mid = intval($body['message_id'] ?? 0);
-        $uid = intval($body['user_id'] ?? 0);
-        // Check if deleted column exists, add if not
-        $dc = $conn->query("SHOW COLUMNS FROM messages LIKE 'deleted'");
-        if ($dc && $dc->num_rows === 0) {
-            $conn->query("ALTER TABLE messages ADD COLUMN deleted TINYINT(1) DEFAULT 0");
-        }
-        $conn->query("UPDATE messages SET message_body='__deleted__', deleted=1 WHERE message_id=$mid AND sender_id=$uid");
-        echo json_encode(['success'=>true]);
-        break;
-
-    case 'search_users':
-        $q       = $conn->real_escape_string($_GET['q']       ?? '');
-        $gender  = $conn->real_escape_string($_GET['gender']  ?? '');
-        $brand   = $conn->real_escape_string($_GET['brand']   ?? '');
-        $event   = $conn->real_escape_string($_GET['event']   ?? '');
-        $location= $conn->real_escape_string($_GET['location']?? '');
-
-        $where = "1=1";
-        if ($q)  $where .= " AND (u.first_name LIKE '%$q%' OR u.last_name LIKE '%$q%' OR u.email LIKE '%$q%')";
-        if ($gender)   $where .= " AND p.gender = '$gender'";
-        if ($brand)    $where .= " AND p.fav_brand LIKE '%$brand%'";
-        if ($event)    $where .= " AND p.fav_event LIKE '%$event%'";
-        if ($location) $where .= " AND p.location LIKE '%$location%'";
-
-        $r = $conn->query("SELECT u.user_id, u.first_name, u.last_name, p.gender, p.fav_brand, p.fav_event, p.location
-            FROM users u
-            LEFT JOIN profiles p ON p.user_id = u.user_id
-            WHERE $where LIMIT 20");
-        $out = [];
-        if ($r) while($row=$r->fetch_assoc()) $out[] = $row;
         echo json_encode($out);
         break;
 
@@ -433,6 +329,72 @@ switch ($action) {
     case 'admin_unban':
         $uid = intval($body['user_id'] ?? 0);
         $conn->query("DELETE FROM banned WHERE user_id=$uid");
+        echo json_encode(['success'=>true]);
+        break;
+
+    case 'google_login':
+        $email     = $conn->real_escape_string($body['email']      ?? '');
+        $google_id = $conn->real_escape_string($body['google_id']  ?? '');
+        $fn        = $conn->real_escape_string($body['first_name'] ?? '');
+        $ln        = $conn->real_escape_string($body['last_name']  ?? '');
+        if (!$email) { echo json_encode(['error'=>'No email']); break; }
+        // Check if user exists
+        $r = $conn->query("SELECT * FROM users WHERE email='$email' LIMIT 1");
+        if ($r && $r->num_rows > 0) {
+            // Existing user - log them in
+            $u = $r->fetch_assoc();
+            if (isBanned($conn, $u['user_id'])) { echo json_encode(['error'=>'Account banned']); break; }
+            $p = getProfile($conn, $u['user_id']);
+            $u['location']    = $p['location']    ?? '';
+            $u['fav_brand']   = $p['fav_brand']   ?? '';
+            $u['fav_event']   = $p['fav_event']   ?? '';
+            $u['description'] = $p['description'] ?? '';
+            unset($u['password_hash'], $u['security_answer']);
+            echo json_encode($u);
+        } else {
+            // New user - create account
+            $pw = password_hash($google_id, PASSWORD_DEFAULT);
+            $userCols2 = [];
+            $cr2 = $conn->query("SHOW COLUMNS FROM users");
+            while($row2 = $cr2->fetch_assoc()) $userCols2[] = $row2['Field'];
+            $cols = "first_name,last_name,email,password_hash,user_type";
+            $vals = "'$fn','$ln','$email','$pw','user'";
+            if (in_array('created_at',$userCols2)) { $cols .= ",created_at"; $vals .= ",NOW()"; }
+            $conn->query("INSERT INTO users ($cols) VALUES ($vals)");
+            $uid = $conn->insert_id;
+            $conn->query("INSERT IGNORE INTO profiles (user_id,last_updated) VALUES ($uid,NOW())");
+            $r2 = $conn->query("SELECT * FROM users WHERE user_id=$uid LIMIT 1");
+            $u = $r2->fetch_assoc();
+            unset($u['password_hash'], $u['security_answer']);
+            $u['fav_brand'] = ''; $u['fav_event'] = ''; $u['location'] = '';
+            echo json_encode($u);
+        }
+        break;
+
+    case 'block_user':
+        $uid = intval($body['user_id'] ?? 0);
+        $bid = intval($body['blocked_id'] ?? 0);
+        $lid = intval($body['link_id'] ?? 0);
+        // Add to banned table
+        $conn->query("INSERT IGNORE INTO banned (user_id, reason, admin_id, banned_at) VALUES ($bid,'Blocked by user $uid',$uid,NOW())");
+        // Remove the link
+        if ($lid) $conn->query("DELETE FROM links WHERE link_id=$lid");
+        echo json_encode(['success'=>true]);
+        break;
+
+    case 'report_user':
+        $reporter = intval($body['reporter_id'] ?? 0);
+        $reported = intval($body['reported_id'] ?? 0);
+        $reason   = $conn->real_escape_string($body['reason'] ?? '');
+        $details  = $conn->real_escape_string($body['details'] ?? '');
+        // Create reports table if not exists
+        $conn->query("CREATE TABLE IF NOT EXISTS reports (
+            report_id INT AUTO_INCREMENT PRIMARY KEY,
+            reporter_id INT, reported_id INT,
+            reason VARCHAR(100), details TEXT,
+            created_at DATETIME DEFAULT NOW()
+        )");
+        $conn->query("INSERT INTO reports (reporter_id,reported_id,reason,details) VALUES ($reporter,$reported,'$reason','$details')");
         echo json_encode(['success'=>true]);
         break;
 
